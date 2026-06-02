@@ -178,6 +178,7 @@ func TestBuildRefineryPatrolVars_FullConfig(t *testing.T) {
 		"judgment_enabled":                    "false",
 		"review_depth":                        "standard",
 		"require_review":                      "false",
+		"gitlab_auto_merge":                   "false",
 	}
 
 	varMap := make(map[string]string)
@@ -343,8 +344,8 @@ func TestBuildRefineryPatrolVars_BoolFormat(t *testing.T) {
 	trueVal := true
 	falseVal2 := false
 	mq := &config.MergeQueueConfig{
-		Enabled:                         true,
-		IntegrationBranchAutoLand:       &trueVal,
+		Enabled:                          true,
+		IntegrationBranchAutoLand:        &trueVal,
 		IntegrationBranchRefineryEnabled: &trueVal,
 		RunTests:                         &trueVal,
 		SetupCommand:                     "npm ci",
@@ -564,6 +565,50 @@ func TestBuildRefineryPatrolVars_RequireReview(t *testing.T) {
 	}
 	if got := varMap["merge_strategy"]; got != "pr" {
 		t.Errorf("merge_strategy = %q, want %q", got, "pr")
+	}
+}
+
+func TestBuildRefineryPatrolVars_GitLabAutoMerge(t *testing.T) {
+	tmpDir := t.TempDir()
+	rigDir := filepath.Join(tmpDir, "testrig")
+	settingsDir := filepath.Join(rigDir, "settings")
+	if err := os.MkdirAll(settingsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	mq := config.DefaultMergeQueueConfig()
+	mq.MergeStrategy = "glab-mr"
+	autoMerge := true
+	mq.GitLabAutoMerge = &autoMerge
+	settings := config.RigSettings{
+		Type:       "rig-settings",
+		Version:    1,
+		MergeQueue: mq,
+	}
+	data, _ := json.Marshal(settings)
+	if err := os.WriteFile(filepath.Join(settingsDir, "config.json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := RoleContext{
+		TownRoot: tmpDir,
+		Rig:      "testrig",
+	}
+	vars := buildRefineryPatrolVars(ctx)
+
+	varMap := make(map[string]string)
+	for _, v := range vars {
+		parts := splitFirstEquals(v)
+		if len(parts) == 2 {
+			varMap[parts[0]] = parts[1]
+		}
+	}
+
+	if got := varMap["merge_strategy"]; got != "glab-mr" {
+		t.Errorf("merge_strategy = %q, want %q", got, "glab-mr")
+	}
+	if got := varMap["gitlab_auto_merge"]; got != "true" {
+		t.Errorf("gitlab_auto_merge = %q, want %q", got, "true")
 	}
 }
 

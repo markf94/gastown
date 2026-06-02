@@ -46,7 +46,11 @@
         "retry_flaky_tests": 1,
         "poll_interval": "30s",
         "max_concurrent": 1,
-        "stale_claim_timeout": "30m"
+        "stale_claim_timeout": "30m",
+        "merge_strategy": "direct",
+        "vcs_provider": "github",
+        "require_review": false,
+        "gitlab_auto_merge": false
     },
 
     "theme": {

@@ -1311,18 +1311,24 @@ type MergeQueueConfig struct {
 	IntegrationBranchAutoLand *bool `json:"integration_branch_auto_land,omitempty"`
 
 	// MergeStrategy controls how the refinery lands approved work: "direct" (default)
-	// merges directly to the base branch, "pr" uses the VCS provider's merge API
-	// which respects branch protection/restriction rules.
+	// merges directly to the base branch, "pr" uses the VCS provider's merge API,
+	// and "glab-mr"/"gitlab" creates a GitLab Merge Request for review.
 	MergeStrategy string `json:"merge_strategy,omitempty"`
 
 	// VCSProvider selects the VCS platform for PR operations when
-	// MergeStrategy="pr". Valid values: "github" (default), "bitbucket".
+	// MergeStrategy="pr". Valid values: "github" (default), "bitbucket", "gitlab".
 	VCSProvider string `json:"vcs_provider,omitempty"`
 
 	// RequireReview controls whether the refinery requires at least one approving
-	// review before merging a PR. Only meaningful when merge_strategy="pr".
+	// review before merging a PR/MR. Meaningful when merge_strategy="pr" or when
+	// gitlab_auto_merge is enabled for merge_strategy="glab-mr"/"gitlab".
 	// Nil defaults to false (no review required).
 	RequireReview *bool `json:"require_review,omitempty"`
+
+	// GitLabAutoMerge controls whether merge_strategy=glab-mr/gitlab should merge
+	// the Merge Request after creating or finding it. Nil defaults to false, which
+	// leaves the MR open for human review.
+	GitLabAutoMerge *bool `json:"gitlab_auto_merge,omitempty"`
 
 	// OnConflict specifies conflict resolution strategy: "assign_back" or "auto_rebase".
 	OnConflict string `json:"on_conflict"`
@@ -1443,6 +1449,15 @@ func (c *MergeQueueConfig) IsRequireReviewEnabled() bool {
 		return false
 	}
 	return *c.RequireReview
+}
+
+// IsGitLabAutoMergeEnabled returns whether GitLab MR strategy should merge MRs.
+// Nil-safe, defaults to false.
+func (c *MergeQueueConfig) IsGitLabAutoMergeEnabled() bool {
+	if c.GitLabAutoMerge == nil {
+		return false
+	}
+	return *c.GitLabAutoMerge
 }
 
 // GetReviewDepth returns the configured review depth.

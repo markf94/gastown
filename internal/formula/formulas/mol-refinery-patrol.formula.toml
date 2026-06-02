@@ -66,8 +66,9 @@ source of truth.
 | delete_merged_branches | true | Whether to delete source branches after merge |
 | judgment_enabled | false | Enable quality review for merges (true/false) |
 | review_depth | standard | Review depth: quick, standard, or deep |
-| merge_strategy | direct | Merge strategy: 'direct' (ff-only merge+push) or 'pr' (GitHub PR) |
-| require_review | false | Require at least one approving GitHub review before merging (pr mode only) |
+| merge_strategy | direct | Merge strategy: 'direct' (ff-only merge+push), 'pr' (VCS PR), or 'glab-mr'/'gitlab' (GitLab MR) |
+| require_review | false | Require at least one approving review before auto-merging a PR/MR |
+| gitlab_auto_merge | false | In GitLab MR mode, merge the MR after creation/review instead of leaving it open |
 
 ## Target Resolution Rule
 
@@ -167,11 +168,15 @@ description = "Review depth: quick, standard, or deep"
 default = "standard"
 
 [vars.merge_strategy]
-description = "Merge strategy: 'direct' (ff-only merge + push) or 'pr' (create GitHub PR). Default: direct."
+description = "Merge strategy: 'direct' (merge + push), 'pr' (VCS PR merge), or 'glab-mr'/'gitlab' (create/reuse GitLab MR). Default: direct."
 default = "direct"
 
 [vars.require_review]
-description = "Require at least one approving GitHub review before merging (only applies when merge_strategy=pr)."
+description = "Require at least one approving review before auto-merging a PR/MR."
+default = "false"
+
+[vars.gitlab_auto_merge]
+description = "When merge_strategy=glab-mr/gitlab, merge the GitLab MR after creation/review. Default leaves the MR open."
 default = "false"
 
 [vars.rig]
@@ -570,6 +575,7 @@ Merge and push. CRITICAL: Notifications come IMMEDIATELY after push.
 **Config: delete_merged_branches = {{delete_merged_branches}}**
 **Config: merge_strategy = {{merge_strategy}}**
 **Config: require_review = {{require_review}}**
+**Config: gitlab_auto_merge = {{gitlab_auto_merge}}**
 
 **Step 1: Merge (strategy-dependent)**
 
@@ -739,7 +745,24 @@ gh pr merge <polecat-branch> --repo "$REPO_URL" --merge --delete-branch
 
 If merge fails (conflict, branch protection), debug and retry.
 
-⚠️ **STOP HERE - DO NOT PROCEED UNTIL THE PR IS ACTUALLY MERGED ON GITHUB**
+**If merge_strategy = "glab-mr" or "gitlab":**
+
+Create or reuse a GitLab Merge Request instead of pushing directly to the
+protected target branch. The Go refinery uses `glab` to:
+
+1. Push the source branch to `origin/<polecat-branch>`.
+2. Find an existing open MR for the source branch.
+3. Create one if none exists.
+4. Report the MR URL.
+5. Leave the MR open unless `gitlab_auto_merge=true`.
+
+If `gitlab_auto_merge=true`, the refinery checks `require_review` before merging
+through GitLab. If review is required and missing, leave the MR open for a future
+patrol cycle.
+
+⚠️ **STOP HERE for PR auto-merge modes until the PR/MR is actually merged.**
+For GitLab MR mode with `gitlab_auto_merge=false`, leave the MR open and skip
+post-merge notification/cleanup until a future cycle performs the merge.
 
 **Step 2: Send MERGED Notification (REQUIRED - DO THIS IMMEDIATELY)**
 

@@ -161,18 +161,24 @@ type MergeQueueConfig struct {
 	AutoPush bool `json:"auto_push"`
 
 	// MergeStrategy controls how the refinery lands work: "direct" (default)
-	// does local squash merge + git push; "pr" uses the VCS provider's merge API
-	// which respects branch protection/restriction rules.
+	// does local squash merge + git push; "pr" uses the VCS provider's merge API,
+	// and "glab-mr"/"gitlab" creates a GitLab Merge Request for review.
 	MergeStrategy string `json:"merge_strategy,omitempty"`
 
 	// VCSProvider selects the VCS platform for PR operations when
-	// MergeStrategy="pr". Valid values: "github" (default), "bitbucket".
+	// MergeStrategy="pr". Valid values: "github" (default), "bitbucket", "gitlab".
 	VCSProvider string `json:"vcs_provider,omitempty"`
 
 	// RequireReview controls whether the refinery requires at least one approving
-	// review before merging a PR. Only meaningful when MergeStrategy="pr".
+	// review before merging a PR/MR. Meaningful when MergeStrategy="pr" or when
+	// GitLabAutoMerge is enabled for MergeStrategy="glab-mr"/"gitlab".
 	// Nil defaults to false (no review required).
 	RequireReview *bool `json:"require_review,omitempty"`
+
+	// GitLabAutoMerge controls whether merge_strategy=glab-mr/gitlab should merge
+	// the Merge Request after creating or finding it. Nil defaults to false, which
+	// leaves the MR open for human review.
+	GitLabAutoMerge *bool `json:"gitlab_auto_merge,omitempty"`
 
 	// Batch holds configuration for the batch-then-bisect merge queue.
 	// When nil or MaxBatchSize <= 1, batching is disabled and MRs process sequentially.
@@ -258,7 +264,8 @@ type Engineer struct {
 	beads                 *beads.Beads
 	git                   *git.Git
 	config                *MergeQueueConfig
-	prProvider            PRProvider // VCS-specific PR operations (nil when MergeStrategy != "pr")
+	prProvider            PRProvider       // VCS-specific PR operations (nil when MergeStrategy != "pr")
+	gitLabMRProvider      GitLabMRProvider // GitLab MR creation/merge operations
 	workDir               string
 	output                io.Writer    // Output destination for user-facing messages
 	router                *mail.Router // Mail router for sending protocol messages
@@ -353,6 +360,7 @@ func (e *Engineer) LoadConfig() error {
 		MergeStrategy        *string                   `json:"merge_strategy"`
 		VCSProvider          *string                   `json:"vcs_provider"`
 		RequireReview        *bool                     `json:"require_review"`
+		GitLabAutoMerge      *bool                     `json:"gitlab_auto_merge"`
 	}
 
 	if err := json.Unmarshal(rawConfig.MergeQueue, &mqRaw); err != nil {
@@ -440,12 +448,18 @@ func (e *Engineer) LoadConfig() error {
 	if mqRaw.RequireReview != nil {
 		e.config.RequireReview = mqRaw.RequireReview
 	}
+	if mqRaw.GitLabAutoMerge != nil {
+		e.config.GitLabAutoMerge = mqRaw.GitLabAutoMerge
+	}
 
-	// Initialize the PR provider when merge_strategy=pr.
+	// Initialize providers for VCS-backed merge strategies.
 	if e.config.MergeStrategy == "pr" {
 		if err := e.initPRProvider(); err != nil {
 			return fmt.Errorf("initializing PR provider: %w", err)
 		}
+	}
+	if isGitLabMRStrategy(e.config.MergeStrategy) {
+		e.gitLabMRProvider = newGlabGitLabMRProvider(e.git)
 	}
 
 	return nil
@@ -463,8 +477,10 @@ func (e *Engineer) initPRProvider() error {
 			return err
 		}
 		e.prProvider = p
+	case "gitlab", "glab":
+		e.prProvider = newGlabGitLabMRProvider(e.git)
 	default:
-		return fmt.Errorf("unknown vcs_provider %q (supported: github, bitbucket)", e.config.VCSProvider)
+		return fmt.Errorf("unknown vcs_provider %q (supported: github, bitbucket, gitlab)", e.config.VCSProvider)
 	}
 	return nil
 }
@@ -617,6 +633,12 @@ func (e *Engineer) doMerge(ctx context.Context, branch, target, sourceIssue stri
 		_, _ = fmt.Fprintln(e.output, "[Engineer] Tests passed")
 	}
 
+	// GitLab MR path: create or report a GitLab Merge Request and leave it open
+	// by default instead of pushing to the protected target branch directly.
+	if isGitLabMRStrategy(e.config.MergeStrategy) {
+		return e.doGitLabMR(ctx, branch, target, sourceIssue)
+	}
+
 	// PR merge path: when merge_strategy=pr, use the VCS provider's merge API
 	// instead of local squash merge + direct push. This respects branch
 	// protection/restriction rules and preserves the PR audit trail.
@@ -745,6 +767,143 @@ func (e *Engineer) doMerge(ctx context.Context, branch, target, sourceIssue stri
 		Success:     true,
 		MergeCommit: mergeCommit,
 	}
+}
+
+func isGitLabMRStrategy(strategy string) bool {
+	switch strings.ToLower(strings.TrimSpace(strategy)) {
+	case "glab-mr", "gitlab", "gitlab-mr":
+		return true
+	default:
+		return false
+	}
+}
+
+func (e *Engineer) isGitLabAutoMergeEnabled() bool {
+	return e.config.GitLabAutoMerge != nil && *e.config.GitLabAutoMerge
+}
+
+// doGitLabMR creates or reuses a GitLab Merge Request for the source branch.
+// By default it leaves the MR open for human review. If gitlab_auto_merge=true,
+// it optionally enforces require_review before merging the MR through GitLab.
+func (e *Engineer) doGitLabMR(ctx context.Context, branch, target, sourceIssue string) ProcessResult {
+	_ = ctx
+	if e.gitLabMRProvider == nil {
+		e.gitLabMRProvider = newGlabGitLabMRProvider(e.git)
+	}
+	if e.gitLabMRProvider == nil {
+		return ProcessResult{Success: false, Error: "no GitLab MR provider configured"}
+	}
+
+	_, _ = fmt.Fprintf(e.output, "[Engineer] Using GitLab MR strategy for branch %s -> %s\n", branch, target)
+	_, _ = fmt.Fprintf(e.output, "[Engineer] Pushing source branch to origin/%s for GitLab MR...\n", branch)
+	if err := e.git.Push("origin", branch, false); err != nil {
+		return ProcessResult{
+			Success: false,
+			Error:   fmt.Sprintf("failed to push source branch %s to origin: %v", branch, err),
+		}
+	}
+
+	mr, err := e.gitLabMRProvider.FindMR(branch)
+	if err != nil {
+		return ProcessResult{
+			Success: false,
+			Error:   fmt.Sprintf("failed to find GitLab MR for branch %s: %v", branch, err),
+		}
+	}
+	if mr.IID == 0 {
+		title, description := e.gitLabMRDetails(branch, target, sourceIssue)
+		mr, err = e.gitLabMRProvider.CreateMR(branch, target, title, description)
+		if err != nil {
+			return ProcessResult{
+				Success: false,
+				Error:   fmt.Sprintf("failed to create GitLab MR for branch %s: %v", branch, err),
+			}
+		}
+		_, _ = fmt.Fprintf(e.output, "[Engineer] Created GitLab MR !%d: %s\n", mr.IID, mr.URL)
+	} else {
+		_, _ = fmt.Fprintf(e.output, "[Engineer] Found existing GitLab MR !%d: %s\n", mr.IID, mr.URL)
+	}
+
+	if !e.isGitLabAutoMergeEnabled() {
+		_, _ = fmt.Fprintf(e.output, "[Engineer] GitLab MR !%d open for human review: %s\n", mr.IID, mr.URL)
+		return ProcessResult{
+			Success:       false,
+			NeedsApproval: true,
+			Error:         fmt.Sprintf("GitLab MR !%d open for human review: %s", mr.IID, mr.URL),
+		}
+	}
+
+	requireReview := e.config.RequireReview != nil && *e.config.RequireReview
+	if requireReview {
+		approved, err := e.gitLabMRProvider.IsMRApproved(mr.IID)
+		if err != nil {
+			return ProcessResult{
+				Success: false,
+				Error:   fmt.Sprintf("failed to check GitLab MR !%d approval status: %v", mr.IID, err),
+			}
+		}
+		if !approved {
+			_, _ = fmt.Fprintf(e.output, "[Engineer] GitLab MR !%d awaiting human approval: %s\n", mr.IID, mr.URL)
+			return ProcessResult{
+				Success:       false,
+				NeedsApproval: true,
+				Error:         fmt.Sprintf("GitLab MR !%d requires approving review before merge: %s", mr.IID, mr.URL),
+			}
+		}
+		_, _ = fmt.Fprintf(e.output, "[Engineer] GitLab MR !%d has approving review\n", mr.IID)
+	}
+
+	_, _ = fmt.Fprintf(e.output, "[Engineer] Auto-merging GitLab MR !%d (squash)...\n", mr.IID)
+	mergeCommit, err := e.gitLabMRProvider.MergeMR(mr.IID, "squash")
+	if err != nil {
+		return ProcessResult{
+			Success: false,
+			Error:   fmt.Sprintf("GitLab MR merge failed for !%d: %v", mr.IID, err),
+		}
+	}
+
+	if err := e.git.Checkout(target); err != nil {
+		_, _ = fmt.Fprintf(e.output, "[Engineer] Warning: failed to checkout %s after GitLab MR merge: %v\n", target, err)
+	} else if err := e.git.Pull("origin", target); err != nil {
+		_, _ = fmt.Fprintf(e.output, "[Engineer] Warning: failed to pull %s after GitLab MR merge: %v\n", target, err)
+	}
+	if mergeCommit == "" {
+		if sha, err := e.git.Rev("HEAD"); err == nil {
+			mergeCommit = sha
+		}
+	}
+	if err := e.git.VerifyPushedCommit("origin", target, mergeCommit); err != nil {
+		return ProcessResult{
+			Success: false,
+			Error:   err.Error(),
+		}
+	}
+
+	_, _ = fmt.Fprintf(e.output, "[Engineer] Successfully merged GitLab MR !%d: %s\n", mr.IID, shortSHA(mergeCommit))
+	return ProcessResult{
+		Success:     true,
+		MergeCommit: mergeCommit,
+	}
+}
+
+func (e *Engineer) gitLabMRDetails(branch, target, sourceIssue string) (string, string) {
+	msg, err := e.git.GetBranchCommitMessage(branch)
+	if err != nil || strings.TrimSpace(msg) == "" {
+		msg = fmt.Sprintf("Merge %s into %s", branch, target)
+	}
+	lines := strings.Split(strings.TrimSpace(msg), "\n")
+	title := strings.TrimSpace(lines[0])
+	if title == "" {
+		title = fmt.Sprintf("Merge %s into %s", branch, target)
+	}
+	description := strings.TrimSpace(msg)
+	if sourceIssue != "" {
+		if description != "" {
+			description += "\n\n"
+		}
+		description += fmt.Sprintf("Source issue: %s", sourceIssue)
+	}
+	return title, description
 }
 
 // doMergePR handles merging via the VCS provider's PR merge API (merge_strategy=pr).

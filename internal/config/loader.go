@@ -387,6 +387,9 @@ func MergeSettingsCommand(repo, local *MergeQueueConfig) *MergeQueueConfig {
 		if local.RequireReview != nil {
 			result.RequireReview = local.RequireReview
 		}
+		if local.GitLabAutoMerge != nil {
+			result.GitLabAutoMerge = local.GitLabAutoMerge
+		}
 	}
 	return result
 }

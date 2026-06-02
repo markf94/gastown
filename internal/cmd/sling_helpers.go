@@ -1401,6 +1401,9 @@ func loadRigCommandVars(townRoot, rig string) []string {
 	if mq.IsRequireReviewEnabled() {
 		vars = append(vars, "require_review=true")
 	}
+	if mq.IsGitLabAutoMergeEnabled() {
+		vars = append(vars, "gitlab_auto_merge=true")
+	}
 	return vars
 }
 

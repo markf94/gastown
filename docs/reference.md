@@ -79,7 +79,11 @@ Debug routing: `BD_DEBUG_ROUTING=1 bd show <id>`
     "integration_branch_polecat_enabled": true,
     "integration_branch_refinery_enabled": true,
     "integration_branch_template": "integration/{title}",
-    "integration_branch_auto_land": false
+    "integration_branch_auto_land": false,
+    "merge_strategy": "direct",
+    "vcs_provider": "github",
+    "require_review": false,
+    "gitlab_auto_merge": false
   }
 }
 ```
@@ -144,6 +148,15 @@ Town-level role defaults live in `mayor/config.json` under:
 | `integration_branch_refinery_enabled` | `*bool` | `true` | `gt done` / `gt mq submit` auto-target integration branches |
 | `integration_branch_template` | `string` | `"integration/{title}"` | Branch name template (`{title}`, `{epic}`, `{prefix}`, `{user}`) |
 | `integration_branch_auto_land` | `*bool` | `false` | Refinery patrol auto-lands when all children closed |
+| `merge_strategy` | `string` | `"direct"` | Landing mode: `direct`, `pr`, `glab-mr`, or `gitlab` |
+| `vcs_provider` | `string` | `"github"` | Provider for `merge_strategy=pr`: `github`, `bitbucket`, or `gitlab` |
+| `require_review` | `*bool` | `false` | Require an approving review before PR/MR auto-merge |
+| `gitlab_auto_merge` | `*bool` | `false` | For `merge_strategy=glab-mr`/`gitlab`, merge through GitLab after the MR is created/found. Default leaves the MR open. |
+
+For GitLab protected branches, set `merge_strategy` to `glab-mr` or `gitlab`.
+The refinery pushes the source branch, creates or reuses an open GitLab Merge
+Request with `glab`, reports the MR URL, and leaves it open unless
+`gitlab_auto_merge` is true.
 
 See [Integration Branches](concepts/integration-branches.md) for integration branch details.
 
